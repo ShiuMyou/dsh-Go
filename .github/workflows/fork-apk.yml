@@ -125,9 +125,12 @@ jobs:
         run: |
           apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
           aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
-          "$aapt2" dump badging "$apk" | head -3
-          "$aapt2" dump badging "$apk" | grep -q "package: name='${{ env.APP_ID }}'" \
+          badging=$("$aapt2" dump badging "$apk")
+          printf '%s\n' "$badging" | head -3
+          printf '%s\n' "$badging" | grep -q "package: name='${{ env.APP_ID }}'" \
             || { echo "::error::applicationId is not ${{ env.APP_ID }}"; exit 1; }
+          printf '%s\n' "$badging" | grep -q "application-label:'${{ env.APP_LABEL }}'" \
+            || { echo "::error::launcher name is not ${{ env.APP_LABEL }}"; exit 1; }
 
       # Stable link for the phone: .../releases/download/fork-apk/dsh-go-fork.apk
       - name: Publish the APK
@@ -136,12 +139,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag=fork-apk
+          # The asset keeps a stable name: the phone's browser gets one URL.
+          cp "app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk" dsh-go-fork.apk
+          sha256sum dsh-go-fork.apk > dsh-go-fork.apk.sha256
           gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
             || gh release create "$tag" -R "$GITHUB_REPOSITORY" --latest=false \
                  --title "Fork APK" --notes "本仓库自己构建的第三方 DSH Go，包名与官方不同，可与官方版并存。"
-          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber \
-            "app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk#dsh-go-fork.apk" \
-            "app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk.sha256#dsh-go-fork.apk.sha256"
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber dsh-go-fork.apk dsh-go-fork.apk.sha256
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/dsh-go-fork.apk"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
