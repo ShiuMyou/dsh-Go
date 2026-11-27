@@ -1585,7 +1585,11 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
         buildRow: _rowWidget,
         gapBefore: (r, prev) => _gapBefore(r, prev, _builtShapes),
       ),
-      NoticeRowData(:final item) => NoticeRow(item: item, action: _noticeAction(item)),
+      NoticeRowData(:final item) => NoticeRow(
+        item: item,
+        action: _noticeAction(item),
+        onQuote: widget.onQuote == null ? null : _quote,
+      ),
       ChangeCardRow(:final files) => ChangeCard(files: files),
       ArtifactCardRow(:final group) => ArtifactCard(sessionId: widget.sessionId, group: group),
       CommandNoticeRow(:final notice) => CommandRow(notice: notice),
