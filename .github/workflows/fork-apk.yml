@@ -111,12 +111,15 @@ jobs:
           ls "$dir"/NotoSansCJK-{Light,Regular,Bold}.ttc
           echo "DSH_TEST_FONT_DIR=$dir" >> "$GITHUB_ENV"
 
-      # The reveal fix is behavioural: run its widget tests before spending
-      # the APK build on it.
-      - name: Widget tests for the selection fix
+      # The permission sheet's default is data the tests can pin: analyze, then
+      # run the selection and permission-default widget tests before the build.
+      - name: Analyze and run the widget tests
         run: |
           (cd app && flutter pub get --enforce-lockfile \
-            && flutter test test/chat/chat_notice_selection_scroll_test.dart)
+            && flutter analyze --no-fatal-infos --no-fatal-warnings)
+          (cd app && flutter test \
+            test/chat/chat_notice_selection_scroll_test.dart \
+            test/chat/session_permission_default_test.dart)
 
       # ---- the APK ----
       - name: Build
