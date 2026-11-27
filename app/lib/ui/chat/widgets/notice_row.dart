@@ -9,9 +9,6 @@ import '../../providers/providers_page.dart';
 import '../../providers/subscription_sheet.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
-import '../secret_mask.dart';
-import 'message_actions.dart';
-import 'message_selection.dart';
 import 'stream_row.dart';
 import 'turn_failure_text.dart';
 
@@ -43,18 +40,12 @@ typedef NoticeAction = ({String label, VoidCallback onPressed});
 ///
 /// 和过程行同一套几何([StreamRow]):图标在 24 的图形列里居中,文字从 32 起。
 /// 出错时图形是 danger 浅底的小方块、文字 danger 色;其余只是一行三级文字,
-/// 不打断阅读。带错误详情的点一下,下面展开原始的错误码和消息;展开后的
-/// 文字和消息正文同一套选区([MessageSelection]):复制、引用、分享、朗读、
-/// 更多、全选,选中时列表不跟着动。
+/// 不打断阅读。带错误详情的点一下,下面展开原始的错误码和消息。
 class NoticeRow extends StatefulWidget {
-  const NoticeRow({super.key, required this.item, this.action, this.onQuote});
+  const NoticeRow({super.key, required this.item, this.action});
 
   final NoticeChatItem item;
   final NoticeAction? action;
-
-  /// 「引用」 on a passage of the expanded error details, as on a message;
-  /// null leaves it out.
-  final ValueChanged<String>? onQuote;
 
   @override
   State<NoticeRow> createState() => _NoticeRowState();
@@ -99,37 +90,6 @@ class _NoticeRowState extends State<NoticeRow> {
         return (AppIcons.retry, text);
       default:
         return (AppIcons.info, item.text);
-    }
-  }
-
-  /// The selection toolbar's 「更多」: the same menu a message opens, on the
-  /// expanded details.
-  Future<void> _menu(BuildContext context, String text) async {
-    final onQuote = widget.onQuote;
-    final action = await showMessageMenu(
-      context,
-      // Preview only: a credential in the details stays masked.
-      text: maskSecrets(text, mark: '•'),
-      actions: [
-        MessageAction.copy,
-        MessageAction.selectText,
-        if (onQuote != null) MessageAction.quote,
-      ],
-    );
-    if (!context.mounted || action == null) return;
-    switch (action) {
-      case MessageAction.copy:
-        await copyMessage(context, text);
-      case MessageAction.selectText:
-        await showSelectTextSheet(context, text, onQuote: onQuote);
-      case MessageAction.quote:
-        onQuote?.call(text);
-      case MessageAction.share ||
-          MessageAction.readAloud ||
-          MessageAction.regenerate ||
-          MessageAction.branch ||
-          MessageAction.edit:
-        break;
     }
   }
 
@@ -209,15 +169,7 @@ class _NoticeRowState extends State<NoticeRow> {
           open: _expanded,
           child: Padding(
             padding: const EdgeInsets.only(left: StreamRow.indent, bottom: 8),
-            // 和消息正文同一套选区:SelectionArea,不是只读 EditableText。
-            // 后者选字会发 showOnScreen,居中锚定的列表会把它摆到视口底,
-            // 也就是输入条后面。
-            child: MessageSelection(
-              text: details ?? '',
-              onQuote: widget.onQuote,
-              onMore: () => _menu(context, details ?? ''),
-              child: Text(details ?? '', style: StreamRow.detail(context)),
-            ),
+            child: SelectableText(details ?? '', style: StreamRow.detail(context)),
           ),
         ),
       ],

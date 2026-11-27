@@ -1,6 +1,7 @@
-// 错误详情展开后的原文，选字方式和消息正文一样：SelectionArea，不是只读
-// EditableText。后者一选就发 showOnScreen，居中锚定的列表会把它摆到视口底
-// （输入条后面），而这条路径没有 reveal 请求，列表就不会动。
+// 错误详情的选字沿用作者原来的控件（只读 SelectableText），修的是列表：
+// 它选字时发的 reveal 请求以前落回 Flutter 的默认实现，会把这行摆到视口底
+// ——也就是输入条后面。现在每行都带一个 _ListReveal，按 [topInset, 输入条上沿]
+// 的矩形自己算，目标已经可见就一动不动。
 
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/chat_state.dart';
@@ -26,8 +27,10 @@ NoticeChatItem failedTurn() => NoticeChatItem(
   failure: const LlmFailure(code: 'AUTH', message: rawError),
 );
 
+const bottomInset = 72.0;
+
 /// 上方先放够多历史，让列表能滚、最后一行的错误停在贴底位置。
-Future<void> mountFailure(WidgetTester tester, {ValueChanged<String>? onQuote}) async {
+Future<void> mountFailure(WidgetTester tester) async {
   usePhoneView(tester);
   final harness = ChatHarness(
     session: 's1',
@@ -44,9 +47,7 @@ Future<void> mountFailure(WidgetTester tester, {ValueChanged<String>? onQuote}) 
   );
   await tester.pumpWidget(
     testApp(
-      Scaffold(
-        body: ChatList(sessionId: 's1', topInset: 24, bottomInset: 72, onQuote: onQuote),
-      ),
+      Scaffold(body: ChatList(sessionId: 's1', topInset: 24, bottomInset: bottomInset)),
       overrides: harness.overrides,
     ),
   );
@@ -59,75 +60,70 @@ ScrollPosition listPosition(WidgetTester tester) =>
 /// 展开后的详情：一行错误码 + 原文。
 Finder details() => find.textContaining('insufficient balance');
 
-/// 选中原文里的 `insufficient`，返回它的段落。
-Future<RenderParagraph> selectRawError(WidgetTester tester) async {
-  final paragraph = tester.renderObject<RenderParagraph>(details());
-  final text = paragraph.text.toPlainText();
-  final at = text.indexOf('insufficient');
-  final word = paragraph
-      .getBoxesForSelection(TextSelection(baseOffset: at, extentOffset: at + 'insufficient'.length))
-      .first;
-  await tester.longPressAt(paragraph.localToGlobal(word.toRect().center));
-  await tester.pumpAndSettle();
-  return paragraph;
-}
-
-Future<void> expandDetails(WidgetTester tester) async {
+Future<EditableTextState> expandDetails(WidgetTester tester) async {
   expect(details(), findsNothing);
   await tester.tap(find.byType(NoticeRow));
   await tester.pumpAndSettle();
   expect(details(), findsOneWidget);
+  // 详情就是一个只读 EditableText:作者原来的控件。
+  final editor = tester.state<EditableTextState>(find.byType(EditableText));
+  expect(editor.widget.readOnly, isTrue);
+  return editor;
+}
+
+/// 长按原文里的 `insufficient`,选中那一个词。
+Future<void> selectRawError(WidgetTester tester, EditableTextState editor) async {
+  final text = editor.textEditingValue.text;
+  final at = text.indexOf('insufficient');
+  expect(at, greaterThanOrEqualTo(0));
+  final boxes = editor.renderEditable.getBoxesForSelection(
+    TextSelection(baseOffset: at, extentOffset: at + 'insufficient'.length),
+  );
+  await tester.longPressAt(editor.renderEditable.localToGlobal(boxes.first.toRect().center));
+  await tester.pumpAndSettle();
+  expect(editor.textEditingValue.selection.isCollapsed, isFalse, reason: '长按应该选中一个词');
 }
 
 void main() {
   setUpAll(loadTestFonts);
 
-  testWidgets('选中错误详情时列表不动，工具条和回复上的一致', (tester) async {
-    await mountFailure(tester, onQuote: (_) {});
-    await expandDetails(tester);
+  testWidgets('选中错误详情时列表不动，文字留在输入条上方', (tester) async {
+    await mountFailure(tester);
+    final editor = await expandDetails(tester);
 
     final before = listPosition(tester).pixels;
-    final paragraph = await selectRawError(tester);
+    final editorBottom = tester.getRect(find.byType(EditableText)).bottom;
+    await selectRawError(tester, editor);
 
     expect(listPosition(tester).pixels, before, reason: '选中错误详情不该移动列表');
-    expect(paragraph.selections.where((selection) => !selection.isCollapsed), isNotEmpty, reason: '长按应该选中一个词');
-
-    // 和消息正文同一个工具条：复制、引用、分享、朗读、更多、全选。
-    expect(find.byType(AdaptiveTextSelectionToolbar), findsOneWidget);
-    expect(find.text(appL10n.chatQuote), findsOneWidget);
-    expect(find.text(appL10n.speechReadAloud), findsOneWidget);
-    expect(find.text(appL10n.commonMore), findsOneWidget);
+    // 输入条上沿：视口底再往上 bottomInset。
+    final composerTop = tester.getRect(find.byType(CustomScrollView)).bottom - bottomInset;
+    expect(
+      tester.getRect(find.byType(EditableText)).bottom,
+      lessThanOrEqualTo(composerTop),
+      reason: '错误详情不能被挪到输入条后面',
+    );
+    expect(tester.getRect(find.byType(EditableText)).bottom, closeTo(editorBottom, 0.5));
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('只读会话（没有 onQuote）不出「引用」，其余照旧', (tester) async {
+  testWidgets('工具条仍是作者那套（复制/全选），没有消息菜单的「引用」', (tester) async {
     await mountFailure(tester);
-    await expandDetails(tester);
+    final editor = await expandDetails(tester);
+    await selectRawError(tester, editor);
 
-    final before = listPosition(tester).pixels;
-    await selectRawError(tester);
-
-    expect(listPosition(tester).pixels, before);
     expect(find.byType(AdaptiveTextSelectionToolbar), findsOneWidget);
     expect(find.text(appL10n.chatQuote), findsNothing);
-    expect(find.text(appL10n.speechReadAloud), findsOneWidget);
-    expect(find.text(appL10n.commonMore), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('错误详情上的「更多」打开消息菜单', (tester) async {
-    mockClipboard(tester);
-    await mountFailure(tester, onQuote: (_) {});
-    await expandDetails(tester);
-    await selectRawError(tester);
-
-    await tester.tap(find.text(appL10n.commonMore));
+  testWidgets('列表照样能用手指滚，不被 reveal 拦截挡住', (tester) async {
+    await mountFailure(tester);
+    final position = listPosition(tester);
+    final before = position.pixels;
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 200));
     await tester.pumpAndSettle();
-
-    expect(find.text(appL10n.commonCopy), findsWidgets);
-    expect(find.text(appL10n.chatSelectText), findsOneWidget);
-    await tester.tap(find.text(appL10n.commonCopy).last);
-    await tester.pumpAndSettle();
+    expect(position.pixels, lessThan(before - 60));
     expect(tester.takeException(), isNull);
   });
 }
