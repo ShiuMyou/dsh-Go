@@ -95,11 +95,12 @@ jobs:
 
       # Same key every run, so an APK from this workflow installs over the
       # previous one. A cleared cache means one uninstall before the next install.
+      # The whole ~/.android: AGP decides which keystore file it generates.
       - name: Restore the signing key
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: fork-apk-debug-keystore-v1
+          path: ~/.android
+          key: fork-apk-debug-keystore-v2
 
       # ---- the APK ----
       - name: Build
@@ -119,6 +120,13 @@ jobs:
           apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
           ls -l "$apk"
           sha256sum "$apk" | tee "$apk.sha256"
+
+      - name: Signing certificate
+        run: |
+          apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          ls -la ~/.android || true
+          "$apksigner" verify --print-certs "$apk" | grep -m1 "SHA-256"
 
       # Proof the rename took: the built APK, not just the Gradle settings.
       - name: Confirm the package and the launcher name
