@@ -20,15 +20,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../chat/support/harness.dart';
 import '../plugins/support/fake_plugin_host.dart';
-import '../shell/golden_harness.dart' show FakeRuntime, runningStatus;
+import '../shell/golden_harness.dart' show FakeRuntime, FakeSettings, runningStatus;
 
 void main() {
   Future<ProviderContainer> pumpSheet(
     WidgetTester tester, {
     required String sessionPreset,
-    required Map<String, Object> prefs,
+    required bool autoApprove,
   }) async {
-    SharedPreferences.setMockInitialValues(prefs);
+    SharedPreferences.setMockInitialValues({});
     usePhoneView(tester);
     final carrier = FakePluginCarrier();
     final client = DshClient.withCarrier(carrier);
@@ -65,6 +65,7 @@ void main() {
           sessionModesProvider.overrideWith((ref, id) => SessionModes(preset: sessionPreset)),
           activeConnectionProvider.overrideWith((ref) => AsyncData(HostConnection(client: client, isLocal: true))),
           localRuntimeProvider.overrideWith(() => FakeRuntime(LocalRuntimeState(loaded: true, status: runningStatus))),
+          settingsProvider.overrideWith(() => FakeSettings(AppSettings(loaded: true, autoApproveCommands: autoApprove))),
           petHostChoicesProvider.overrideWithValue(const [PetHostChoice(HostRef.local, '本机')]),
         ],
       ),
@@ -77,7 +78,7 @@ void main() {
     final container = await pumpSheet(
       tester,
       sessionPreset: 'workspace-write',
-      prefs: {'auto_approve_commands': true},
+      autoApprove: true,
     );
 
     // The engine still says 工作区内修改, but new chats get 完全权限.
@@ -94,7 +95,7 @@ void main() {
   });
 
   testWidgets('把完全权限设为默认后面板立即显示完全权限', (tester) async {
-    final container = await pumpSheet(tester, sessionPreset: 'danger-full-access', prefs: {});
+    final container = await pumpSheet(tester, sessionPreset: 'danger-full-access', autoApprove: false);
 
     expect(find.text('新对话默认：工作区内修改'), findsOneWidget);
     expect(find.text('设为新对话默认'), findsOneWidget);
