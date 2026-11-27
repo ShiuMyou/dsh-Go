@@ -1,0 +1,120 @@
+# Builds this fork's own APK on GitHub Actions: the bundled arm64 runtime first
+# (the same steps as runtime.yml), then a release APK under a distinct
+# application id (DSH_APP_ID / DSH_APP_LABEL), so it installs next to the
+# official DSH Go instead of over it.
+#
+#   gh workflow run fork-apk.yml -f version=1.4.1-fork.1
+#   gh run watch; gh run download <run-id> -n dsh-go-fork-arm64
+#
+# The APK is release-built and signed with the runner's debug key, kept between
+# runs by the cache below: two runs of this workflow can update each other. Set
+# a real key (app/android/key.properties, gitignored) if you need otherwise.
+name: Fork APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'versionName (x.y.z, optional -suffix)'
+        required: true
+        default: '1.4.1-fork.1'
+      build_number:
+        description: 'versionCode (empty = the build minute)'
+        required: false
+        default: ''
+      flavor:
+        description: 'ABI flavor'
+        type: choice
+        options: [arm64, x64]
+        default: arm64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.47.7
+  # Our own package and launcher name: the official app keeps its id and installs
+  # beside this one. Change here (and nowhere else) to rebuild under another id.
+  APP_ID: io.github.weipolin.dshgo
+  APP_LABEL: DSH Go 第三方
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # ---- bundled runtime (runtime/out/<abi>), as runtime.yml builds it ----
+      - name: Restore the runtime download cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/.cache
+          key: runtime-downloads-v1-${{ hashFiles('runtime/build-runtime.sh', 'runtime/locks/**') }}
+          restore-keys: runtime-downloads-v1-
+      - name: Runtime build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gpgv zstd xz-utils
+      - name: Build the bundled runtime
+        run: |
+          if [[ '${{ inputs.flavor }}' == 'x64' ]]; then abi=x86_64; else abi=arm64-v8a; fi
+          runtime/build-runtime.sh "$abi"
+      - name: Save the runtime download cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/.cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # ---- toolchain ----
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Accept the Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      # Same key every run, so an APK from this workflow installs over the
+      # previous one. A cleared cache means one uninstall before the next install.
+      - name: Restore the signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: fork-apk-debug-keystore-v1
+
+      # ---- the APK ----
+      - name: Build
+        env:
+          DSH_APP_ID: ${{ env.APP_ID }}
+          DSH_APP_LABEL: ${{ env.APP_LABEL }}
+        run: |
+          (cd app && flutter pub get --enforce-lockfile)
+          args=(--no-companion --no-star -f '${{ inputs.flavor }}' --build-name '${{ inputs.version }}')
+          if [[ -n '${{ inputs.build_number }}' ]]; then args+=(--build-number '${{ inputs.build_number }}'); fi
+          tooling/build-apk.sh "${args[@]}"
+
+      - name: Checksum
+        run: |
+          apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
+          ls -l "$apk"
+          sha256sum "$apk" | tee "$apk.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsh-go-fork-${{ inputs.flavor }}
+          path: |
+            app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk
+            app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk.sha256
+          retention-days: 30
+          if-no-files-found: error
