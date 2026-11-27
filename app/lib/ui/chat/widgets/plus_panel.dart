@@ -24,6 +24,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../l10n/l10n.dart';
 import '../../../plugins/native/native_model.dart';
 import '../../../plugins/native/native_state.dart';
+import '../../../runtime/runtime_state.dart';
 import '../../../state/android_features.dart';
 import '../../../state/chat_state.dart';
 import '../../../state/connection_state.dart';
@@ -31,6 +32,7 @@ import '../../../state/features_state.dart';
 import '../../../state/hosts_state.dart';
 import '../../../state/phone_state.dart';
 import '../../../state/session_modes.dart';
+import '../../../state/settings_state.dart';
 import '../../../state/system_actions_state.dart';
 import '../../common/app_sheet.dart';
 import '../../common/list_page_row.dart';
@@ -43,6 +45,7 @@ import '../../phone/phone_control_screen.dart' show PhoneConfirmModeText;
 import '../../phone/system_actions_page.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
+import '../new_chat_options.dart' show effectiveNewChatPermission;
 
 /// Where a picked attachment comes from.
 enum AttachSource { gallery, camera, files }
@@ -422,6 +425,9 @@ class _SessionPermissionPageState extends ConsumerState<SessionPermissionPage> {
     final async = ref.watch(permissionStateProvider(widget.sessionId));
     final logged = ref.watch(sessionModesProvider(widget.sessionId)).preset;
     final state = async.value;
+    final local = ref.watch(activeConnectionProvider.select((c) => c.value?.isLocal ?? false));
+    final autoApprove = ref.watch(settingsProvider.select((s) => s.autoApproveCommands));
+    final safeMode = ref.watch(localRuntimeProvider.select((s) => s.status.inSafeMode));
     if (_picked != null && _picked == (logged ?? state?.current)) _picked = null;
     final current = _picked ?? logged ?? state?.current;
 
@@ -441,9 +447,17 @@ class _SessionPermissionPageState extends ConsumerState<SessionPermissionPage> {
     } else {
       final defaults = state.defaultOptions ?? state.options.where((o) => o.value != 'auto').toList();
       final revision = state.defaultRevision;
+      // 本机的完全权限默认是 App 自己的开关（不是引擎设置），所以这里要按
+      // 新建对话实际会用的权限显示和判断，与新对话页、设置页一致。
+      final newChatDefault = effectiveNewChatPermission(
+        state,
+        local: local,
+        autoApprove: autoApprove,
+        safeMode: safeMode,
+      );
       final canDefault =
           current != null &&
-          current != state.hostDefault &&
+          current != newChatDefault &&
           revision != null &&
           defaults.any((o) => o.value == current);
       body = Column(
@@ -471,7 +485,7 @@ class _SessionPermissionPageState extends ConsumerState<SessionPermissionPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            l10n.nearbyNewChatDefault(permissionName(state.hostDefault)),
+            l10n.nearbyNewChatDefault(permissionName(newChatDefault)),
             textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
           ),
