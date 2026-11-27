@@ -1,0 +1,185 @@
+# Builds this fork's own APK on GitHub Actions: the bundled arm64 runtime first
+# (the same steps as runtime.yml), then a release APK under a distinct
+# application id (DSH_APP_ID / DSH_APP_LABEL), so it installs next to the
+# official DSH Go instead of over it.
+#
+#   gh workflow run fork-apk.yml -f version=1.4.1-fork.1
+#   gh run watch; gh run download <run-id> -n dsh-go-fork-arm64
+#
+# The APK is release-built and signed with the runner's debug key, kept between
+# runs by the cache below: two runs of this workflow can update each other. Set
+# a real key (app/android/key.properties, gitignored) if you need otherwise.
+name: Fork APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'versionName (x.y.z, optional -suffix)'
+        required: true
+        default: '1.4.1-fork.1'
+      build_number:
+        description: 'versionCode (empty = the build minute)'
+        required: false
+        default: ''
+      flavor:
+        description: 'ABI flavor'
+        type: choice
+        options: [arm64, x64]
+        default: arm64
+
+permissions:
+  # The APK is published as a release asset: a stable link the phone can open
+  # without being signed in to GitHub.
+  contents: write
+
+concurrency:
+  group: fork-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.47.7
+  # Our own package and launcher name: the official app keeps its id and installs
+  # beside this one. Change here (and nowhere else) to rebuild under another id.
+  APP_ID: io.github.weipolin.dshgo
+  APP_LABEL: DSH Go 第三方
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # ---- bundled runtime (runtime/out/<abi>), as runtime.yml builds it ----
+      - name: Restore the runtime download cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/.cache
+          key: runtime-downloads-v1-${{ hashFiles('runtime/build-runtime.sh', 'runtime/locks/**') }}
+          restore-keys: runtime-downloads-v1-
+      - name: Runtime build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gpgv zstd xz-utils
+      - name: Build the bundled runtime
+        run: |
+          if [[ '${{ inputs.flavor }}' == 'x64' ]]; then abi=x86_64; else abi=arm64-v8a; fi
+          runtime/build-runtime.sh "$abi"
+      - name: Save the runtime download cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/.cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # ---- toolchain ----
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Android SDK pieces
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          # Release builds must carry libtawcroot.so, and it pins this NDK exactly.
+          "$sdkmanager" "ndk;28.2.13676358"
+          echo "NDK: $ANDROID_HOME/ndk/28.2.13676358"
+          grep -m1 Pkg.Revision "$ANDROID_HOME/ndk/28.2.13676358/source.properties"
+
+      # Same key every run, so an APK from this workflow installs over the
+      # previous one. A cleared cache means one uninstall before the next install.
+      # The whole ~/.android: AGP decides which keystore file it generates.
+      - name: Restore the signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android
+          key: fork-apk-debug-keystore-v2
+
+      # Widget tests measure real CJK: the app loads Noto Sans CJK faces from
+      # DSH_TEST_FONT_DIR (test/support/test_fonts.dart), Light included.
+      - name: Fonts for widget tests
+        run: |
+          sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-cjk-extra
+          dir=/usr/share/fonts/opentype/noto
+          ls "$dir"/NotoSansCJK-{Light,Regular,Bold}.ttc
+          echo "DSH_TEST_FONT_DIR=$dir" >> "$GITHUB_ENV"
+
+      # The permission sheet's default is data the tests can pin: analyze, then
+      # run the selection and permission-default widget tests before the build.
+      - name: Analyze and run the widget tests
+        run: |
+          (cd app && flutter pub get --enforce-lockfile \
+            && flutter analyze --no-fatal-infos --no-fatal-warnings)
+          (cd app && flutter test \
+            test/chat/chat_notice_selection_scroll_test.dart \
+            test/chat/session_permission_default_test.dart)
+
+      # ---- the APK ----
+      - name: Build
+        env:
+          DSH_APP_ID: ${{ env.APP_ID }}
+          DSH_APP_LABEL: ${{ env.APP_LABEL }}
+        run: |
+          # The image's ANDROID_NDK_HOME points at another NDK; tawcroot pins this one.
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          (cd app && flutter pub get --enforce-lockfile)
+          args=(--no-companion --no-star -f '${{ inputs.flavor }}' --build-name '${{ inputs.version }}')
+          if [[ -n '${{ inputs.build_number }}' ]]; then args+=(--build-number '${{ inputs.build_number }}'); fi
+          tooling/build-apk.sh "${args[@]}"
+
+      - name: Checksum
+        run: |
+          apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
+          ls -l "$apk"
+          sha256sum "$apk" | tee "$apk.sha256"
+
+      - name: Signing certificate
+        run: |
+          apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          ls -la ~/.android || true
+          "$apksigner" verify --print-certs "$apk" | grep -m1 "SHA-256"
+
+      # Proof the rename took: the built APK, not just the Gradle settings.
+      - name: Confirm the package and the launcher name
+        run: |
+          apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          badging=$("$aapt2" dump badging "$apk")
+          printf '%s\n' "$badging" | head -3
+          printf '%s\n' "$badging" | grep -q "package: name='${{ env.APP_ID }}'" \
+            || { echo "::error::applicationId is not ${{ env.APP_ID }}"; exit 1; }
+          printf '%s\n' "$badging" | grep -q "application-label:'${{ env.APP_LABEL }}'" \
+            || { echo "::error::launcher name is not ${{ env.APP_LABEL }}"; exit 1; }
+
+      # Stable link for the phone: .../releases/download/fork-apk/dsh-go-fork.apk
+      - name: Publish the APK
+        if: ${{ inputs.flavor == 'arm64' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=fork-apk
+          # The asset keeps a stable name: the phone's browser gets one URL.
+          cp "app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk" dsh-go-fork.apk
+          sha256sum dsh-go-fork.apk > dsh-go-fork.apk.sha256
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$tag" -R "$GITHUB_REPOSITORY" --latest=false \
+                 --title "Fork APK" --notes "本仓库自己构建的第三方 DSH Go，包名与官方不同，可与官方版并存。"
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber dsh-go-fork.apk dsh-go-fork.apk.sha256
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/dsh-go-fork.apk"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsh-go-fork-${{ inputs.flavor }}
+          path: |
+            app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk
+            app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk.sha256
+          retention-days: 30
+          if-no-files-found: error

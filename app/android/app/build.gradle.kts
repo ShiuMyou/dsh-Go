@@ -23,22 +23,33 @@ val hasWholeReleaseKey = listOf("storeFile", "keyAlias").all { !keyProps.getProp
 // name, so they install next to the released app instead of over it. Same signing key.
 val sideBuild = providers.environmentVariable("DSH_SIDE_BUILD").orNull == "1"
 val sideSuffix = ".test"
-// Static shortcuts name their target package literally; a side build's release
-// resources get a copy naming its own (registered further down).
-abstract class SideShortcuts : DefaultTask() {
+
+// The released application id. A third-party build (a fork) sets DSH_APP_ID and
+// DSH_APP_LABEL to its own, so the official app and that build install side by side;
+// nothing else in the build changes. Kotlin that must name this APK's own package
+// reads BuildConfig.APP_ID rather than this literal.
+val baseAppId = "io.github.ccch1mneyyy.dsh_app"
+val appIdOverride = providers.environmentVariable("DSH_APP_ID").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val appLabel = providers.environmentVariable("DSH_APP_LABEL").orNull?.trim()?.takeIf { it.isNotEmpty() }
+    ?: if (sideBuild) "DSH Go 测试" else "DSH Go"
+val effectiveAppId = appIdOverride ?: if (sideBuild) baseAppId + sideSuffix else baseAppId
+
+// Static shortcuts name their target package literally; a build with another app id
+// (side build or a third-party fork) gets a copy naming its own (registered further down).
+abstract class AppIdShortcuts : DefaultTask() {
     @get:InputFile abstract val source: RegularFileProperty
-    @get:Input abstract val suffix: Property<String>
+    @get:Input abstract val from: Property<String>
+    @get:Input abstract val to: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun write() {
-        val main = "android:targetPackage=\"io.github.ccch1mneyyy.dsh_app\""
+        val literal = "android:targetPackage=\"${from.get()}\""
         val text = source.get().asFile.readText()
-        check(main in text) { "shortcuts.xml no longer names the package as $main" }
+        check(literal in text) { "shortcuts.xml no longer names the package as $literal" }
         val out = outputDir.get().asFile.resolve("xml")
         out.mkdirs()
-        out.resolve("shortcuts.xml").writeText(
-            text.replace(main, "android:targetPackage=\"io.github.ccch1mneyyy.dsh_app${suffix.get()}\""))
+        out.resolve("shortcuts.xml").writeText(text.replace(literal, "android:targetPackage=\"${to.get()}\""))
     }
 }
 
@@ -71,10 +82,16 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        // APP_ID below: Kotlin names this APK's own package (self-check, shortcuts,
+        // SafetyRules) whatever id the build was given.
+        buildConfig = true
+    }
+
     defaultConfig {
-        applicationId = "io.github.ccch1mneyyy.dsh_app"
-        if (sideBuild) applicationIdSuffix = sideSuffix
-        manifestPlaceholders["appLabel"] = if (sideBuild) "DSH Go 测试" else "DSH Go"
+        applicationId = effectiveAppId
+        manifestPlaceholders["appLabel"] = appLabel
+        buildConfigField("String", "APP_ID", "\"$effectiveAppId\"")
         // java.nio.file (symlinks while unpacking the rootfs) needs API 26.
         minSdk = 26
         // Target 28 like Termux, so the API 29+ exec restriction on app-private
@@ -212,14 +229,15 @@ dependencies {
     implementation("androidx.webkit:webkit:1.15.0") // Apache-2.0: web islands' force dark (webview_flutter's own version)
 }
 
-if (sideBuild) {
-    val sideShortcuts = tasks.register<SideShortcuts>("sideShortcuts") {
+if (effectiveAppId != baseAppId) {
+    val appIdShortcuts = tasks.register<AppIdShortcuts>("appIdShortcuts") {
         source.set(file("src/main/res/xml/shortcuts.xml"))
-        suffix.set(sideSuffix)
-        outputDir.set(layout.buildDirectory.dir("generated/side-res"))
+        from.set(baseAppId)
+        to.set(effectiveAppId)
+        outputDir.set(layout.buildDirectory.dir("generated/appid-res"))
     }
-    // Generated resources sit above main's; only release builds may be side builds.
+    // Generated resources sit above main's; only release builds carry them.
     androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
-        variant.sources.res?.addGeneratedSourceDirectory(sideShortcuts, SideShortcuts::outputDir)
+        variant.sources.res?.addGeneratedSourceDirectory(appIdShortcuts, AppIdShortcuts::outputDir)
     }
 }
