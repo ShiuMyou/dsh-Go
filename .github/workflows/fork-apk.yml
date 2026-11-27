@@ -84,8 +84,12 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - name: Accept the Android SDK licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Android SDK pieces
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          # Release builds must carry libtawcroot.so, and it pins this NDK exactly.
+          "$sdkmanager" "ndk;28.2.13676358"
 
       # Same key every run, so an APK from this workflow installs over the
       # previous one. A cleared cache means one uninstall before the next install.
