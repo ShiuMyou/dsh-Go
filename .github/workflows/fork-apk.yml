@@ -102,6 +102,15 @@ jobs:
           path: ~/.android
           key: fork-apk-debug-keystore-v2
 
+      # Widget tests measure real CJK: the app loads Noto Sans CJK faces from
+      # DSH_TEST_FONT_DIR (test/support/test_fonts.dart), Light included.
+      - name: Fonts for widget tests
+        run: |
+          sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-cjk-extra
+          dir=/usr/share/fonts/opentype/noto
+          ls "$dir"/NotoSansCJK-{Light,Regular,Bold}.ttc
+          echo "DSH_TEST_FONT_DIR=$dir" >> "$GITHUB_ENV"
+
       # The reveal fix is behavioural: run its widget tests before spending
       # the APK build on it.
       - name: Widget tests for the selection fix
