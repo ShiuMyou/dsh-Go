@@ -29,7 +29,9 @@ on:
         default: arm64
 
 permissions:
-  contents: read
+  # The APK is published as a release asset: a stable link the phone can open
+  # without being signed in to GitHub.
+  contents: write
 
 concurrency:
   group: fork-apk-${{ github.ref }}
@@ -109,6 +111,29 @@ jobs:
           apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
           ls -l "$apk"
           sha256sum "$apk" | tee "$apk.sha256"
+
+      # Proof the rename took: the built APK, not just the Gradle settings.
+      - name: Confirm the package and the launcher name
+        run: |
+          apk="app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk"
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$aapt2" dump badging "$apk" | head -3
+          "$aapt2" dump badging "$apk" | grep -q "package: name='${{ env.APP_ID }}'" \
+            || { echo "::error::applicationId is not ${{ env.APP_ID }}"; exit 1; }
+
+      # Stable link for the phone: .../releases/download/fork-apk/dsh-go-fork.apk
+      - name: Publish the APK
+        if: ${{ inputs.flavor == 'arm64' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=fork-apk
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$tag" -R "$GITHUB_REPOSITORY" --latest=false \
+                 --title "Fork APK" --notes "本仓库自己构建的第三方 DSH Go，包名与官方不同，可与官方版并存。"
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber \
+            "app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk#dsh-go-fork.apk" \
+            "app/build/app/outputs/flutter-apk/app-${{ inputs.flavor }}-release.apk.sha256#dsh-go-fork.apk.sha256"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
