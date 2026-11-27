@@ -13,6 +13,8 @@ import android.view.View
 import android.view.WindowManager
 import java.util.UUID
 
+import io.github.ccch1mneyyy.dsh_app.BuildConfig
+
 /** No user content or commands. The manifest admits only holders of the system INJECT_EVENTS permission. */
 class BackgroundProbeActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
@@ -140,7 +142,7 @@ class BackgroundProbeActivity : Activity() {
 
 /** Private Binder messages, never marshalled into the adb/root byte stream. */
 internal object ProbeActivityContract {
-    const val PACKAGE = "io.github.ccch1mneyyy.dsh_app"
+    const val PACKAGE = BuildConfig.APP_ID
     const val ACTIVITY = "$PACKAGE.phone.background.BackgroundProbeActivity"
     const val RECEIVER = "receiver"
     const val NONCE = "nonce"
