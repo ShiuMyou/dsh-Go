@@ -178,14 +178,19 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
     return _anchorPixels - rows - history - widget.topInset - AppSpace.sm;
   }
 
-  /// EditableText's reveal request includes its caret padding. The centered
-  /// viewport's getOffsetToReveal omits the anchor, so use the actual rectangle
-  /// in this viewport instead. Other reveal requests keep Flutter's behavior.
-  bool _revealInlineEditor(RenderObject target, Rect? rect, Duration duration, Curve curve) {
+  /// A row's text editor asking to be scrolled into view. EditableText's reveal
+  /// request includes its caret padding, and the centered viewport's
+  /// getOffsetToReveal omits the anchor: use the actual rectangle in this
+  /// viewport instead. Flutter's way would put the target at the viewport's
+  /// bottom, which is below the composer — the row, its text and the selection
+  /// toolbar all disappear behind it. Selectable text asks the same way when a
+  /// word is picked in it, so read-only editors are handled here too. Other
+  /// reveal requests keep Flutter's behavior.
+  bool _revealInList(RenderObject target, Rect? rect, Duration duration, Curve curve) {
     final focus = FocusManager.instance.primaryFocus?.context;
     if (focus == null || !focus.mounted || focus.findAncestorStateOfType<_ChatListState>() != this) return false;
     final editor = focus.findAncestorStateOfType<EditableTextState>();
-    if (editor == null || editor.widget.readOnly) return false;
+    if (editor == null) return false;
     RenderObject? ancestor = editor.renderEditable;
     while (ancestor != null && ancestor != target) {
       ancestor = ancestor.parent;
@@ -1152,27 +1157,32 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
     );
     return KeyedSubtree(
       key: ValueKey<String>(row.key),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
-          // 撑满阅读宽度:否则短行(用户气泡、提示行)会被 Center 居中。
-          child: row is AssistantRow
-              // 等待和思考算过程行,正文不算:接上正文时间距缓缓让开,回复不跳。
-              ? AnimatedPadding(
-                  duration: row.key == _snapPaddingKey ? Duration.zero : AppMotion.of(context, AppMotion.quick),
-                  curve: AppMotion.std,
-                  padding: padding,
-                  child: SizedBox(width: double.infinity, child: body),
-                )
-              : Container(
-                  width: double.infinity,
-                  padding: padding,
-                  // Painted over the gap this row already has: its height stays.
-                  foregroundDecoration: divided
-                      ? _TurnDividerDecoration(_builtDivider, _builtDividerColor!, gap, gutter)
-                      : null,
-                  child: body,
-                ),
+      // Inside the viewport, above this row: the viewport answers reveal
+      // requests itself, so the wrapper has to sit under it.
+      child: _ListReveal(
+        onShow: _revealInList,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
+            // 撑满阅读宽度:否则短行(用户气泡、提示行)会被 Center 居中。
+            child: row is AssistantRow
+                // 等待和思考算过程行,正文不算:接上正文时间距缓缓让开,回复不跳。
+                ? AnimatedPadding(
+                    duration: row.key == _snapPaddingKey ? Duration.zero : AppMotion.of(context, AppMotion.quick),
+                    curve: AppMotion.std,
+                    padding: padding,
+                    child: SizedBox(width: double.infinity, child: body),
+                  )
+                : Container(
+                    width: double.infinity,
+                    padding: padding,
+                    // Painted over the gap this row already has: its height stays.
+                    foregroundDecoration: divided
+                        ? _TurnDividerDecoration(_builtDivider, _builtDividerColor!, gap, gutter)
+                        : null,
+                    child: body,
+                  ),
+          ),
         ),
       ),
     );
@@ -1590,32 +1600,31 @@ class _ChatListState extends ConsumerState<ChatList> with SingleTickerProviderSt
       ArtifactCardRow(:final group) => ArtifactCard(sessionId: widget.sessionId, group: group),
       CommandNoticeRow(:final notice) => CommandRow(notice: notice),
       ApprovalRow(:final request) => ApprovalCard(request: request, onRespond: _respond, onAllowAll: _allowAll),
-      QuestionRow(:final request) => _InlineEditorReveal(
-        onShow: _revealInlineEditor,
-        child: QuestionCard(request: request, onAnswer: _answer, onReject: _rejectQuestion),
-      ),
+      QuestionRow(:final request) =>
+        QuestionCard(request: request, onAnswer: _answer, onReject: _rejectQuestion),
     };
   }
 }
 
-/// Intercept only the focused question editor's original reveal request,
-/// before the centered scroll view can misclassify it as already visible.
-class _InlineEditorReveal extends SingleChildRenderObjectWidget {
-  const _InlineEditorReveal({required this.onShow, required super.child});
+/// Every row carries one: a reveal request from anything inside it is offered
+/// to [onShow] before the centered scroll view misclassifies it as already
+/// visible and parks the row under the composer.
+class _ListReveal extends SingleChildRenderObjectWidget {
+  const _ListReveal({required this.onShow, required super.child});
 
   final bool Function(RenderObject, Rect?, Duration, Curve) onShow;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderInlineEditorReveal(onShow);
+  RenderObject createRenderObject(BuildContext context) => _RenderListReveal(onShow);
 
   @override
-  void updateRenderObject(BuildContext context, _RenderInlineEditorReveal renderObject) {
+  void updateRenderObject(BuildContext context, _RenderListReveal renderObject) {
     renderObject.onShow = onShow;
   }
 }
 
-class _RenderInlineEditorReveal extends RenderProxyBox {
-  _RenderInlineEditorReveal(this.onShow);
+class _RenderListReveal extends RenderProxyBox {
+  _RenderListReveal(this.onShow);
 
   bool Function(RenderObject, Rect?, Duration, Curve) onShow;
 
