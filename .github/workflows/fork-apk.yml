@@ -102,6 +102,13 @@ jobs:
           path: ~/.android
           key: fork-apk-debug-keystore-v2
 
+      # The reveal fix is behavioural: run its widget tests before spending
+      # the APK build on it.
+      - name: Widget tests for the selection fix
+        run: |
+          (cd app && flutter pub get --enforce-lockfile \
+            && flutter test test/chat/chat_notice_selection_scroll_test.dart)
+
       # ---- the APK ----
       - name: Build
         env:
